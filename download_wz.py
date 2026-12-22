@@ -6,7 +6,8 @@ Ablauf:
   1. Zieldatum bestimmen (Standard: heute; Sonntag wird uebersprungen, keine Ausgabe).
   2. PDF-URL bauen:  https://www.wz-net.de/sites/default/files/content/epaper/<JJJJ>/<JJJJMMTT>_wz.pdf
   3. Mit gecachter Browser-Session versuchen, die PDF zu laden.
-     Wenn nicht eingeloggt / Paywall greift -> ueber plenigo (mein.wz-net.de/login) anmelden,
+     Wenn nicht eingeloggt / Paywall greift -> ueber Frisbii Media (frueher plenigo,
+     Login-iframe auf mein.wz-net.de/login) anmelden,
      Session in state.json cachen, erneut laden.
   4. PDF lokal speichern (optional) und per WebDAV in die Nextcloud hochladen.
 
@@ -16,7 +17,7 @@ Konfiguration ueber Umgebungsvariablen oder eine .env-Datei neben diesem Script
 Exit-Codes:
   0  Erfolg  (oder: keine Ausgabe an diesem Tag)
   2  Konfigurationsfehler
-  3  Login fehlgeschlagen (falsche Zugangsdaten / plenigo-Flow geaendert)
+  3  Login fehlgeschlagen (falsche Zugangsdaten / Login-Flow geaendert)
   4  PDF noch nicht veroeffentlicht nach allen Retries
   5  Download-/Validierungsfehler (kein PDF zurueckbekommen)
   6  Nextcloud-Upload fehlgeschlagen
@@ -95,7 +96,7 @@ class LoginFailed(Exception):
 
 
 # --------------------------------------------------------------------------- #
-# Browser / plenigo-Login
+# Browser / Login (Frisbii Media, frueher plenigo)
 # --------------------------------------------------------------------------- #
 def _new_context(browser, state_file: Path):
     kwargs = dict(user_agent=UA, accept_downloads=True, locale="de-DE")

@@ -1,7 +1,8 @@
 # Walsroder Zeitung E-Paper → Nextcloud
 
-Lädt die tägliche PDF-Ausgabe der Walsroder Zeitung hinter der plenigo-Paywall
-(mit deinem legitimen Abo-Zugang) und legt sie per WebDAV in deiner Nextcloud ab.
+Lädt die tägliche PDF-Ausgabe der Walsroder Zeitung hinter der Paywall
+(Login über Frisbii Media, früher plenigo; mit deinem legitimen Abo-Zugang)
+und legt sie per WebDAV in deiner Nextcloud ab.
 
 ## Wie der Login funktioniert
 
