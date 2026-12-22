@@ -6,3 +6,4 @@
 .venv/
 __pycache__/
 state.json
+CLAUDE.local.md
