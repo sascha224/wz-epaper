@@ -374,6 +374,8 @@ def main(argv=None) -> int:
         format="%(asctime)s %(levelname)-7s %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
+    # urllib3 loggt bei DEBUG jede URL samt Query – die Push-URL enthaelt ein Token.
+    logging.getLogger("urllib3").setLevel(logging.INFO)
 
     try:
         code, msg = run(args, here)
