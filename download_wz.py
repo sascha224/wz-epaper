@@ -10,6 +10,12 @@ Ablauf:
      Login-iframe auf mein.wz-net.de/login) anmelden,
      Session in state.json cachen, erneut laden.
   4. PDF lokal speichern (optional) und per WebDAV in die Nextcloud hochladen.
+  5. Ergebnis optional an einen Uptime-Kuma-Push-Monitor melden (WZ_PUSH_URL):
+     Erfolg und Sonntag -> status=up, Fehler -> status=down mit Grund.
+     Nicht bei --no-upload oder --no-push (manuelle Tests).
+
+Liefert <JJJJMMTT>_wz.pdf HTTP 404, wird zusaetzlich <JJJJMMTT>_wz_0.pdf versucht
+(kommt gelegentlich vor). Abgelegt wird immer unter <JJJJMMTT>_wz.pdf.
 
 Konfiguration ueber Umgebungsvariablen oder eine .env-Datei neben diesem Script
 (siehe .env.example). CLI-Flags ueberschreiben die .env-Werte.
@@ -21,6 +27,7 @@ Exit-Codes:
   4  PDF noch nicht veroeffentlicht nach allen Retries
   5  Download-/Validierungsfehler (kein PDF zurueckbekommen)
   6  Nextcloud-Upload fehlgeschlagen
+  1  unerwarteter Fehler
 """
 from __future__ import annotations
 
@@ -47,8 +54,10 @@ WARMUP_URL = "https://www.wz-net.de/"
 # Beispiel: .../content/epaper/2026/20260908_wz.pdf
 PDF_URL_TMPL = (
     "https://www.wz-net.de/sites/default/files/content/epaper/"
-    "{year}/{ymd}_wz.pdf"
+    "{year}/{ymd}_wz{suffix}.pdf"
 )
+# Dateinamen-Varianten in dieser Reihenfolge; "_0" kommt gelegentlich vor.
+PDF_URL_SUFFIXES = ("", "_0")
 # Datei wird unter ihrem Originalnamen abgelegt (lokal wie in der Nextcloud).
 SAVE_NAME_TMPL = "{ymd}_wz.pdf"
 PDF_MAGIC = b"%PDF-"
@@ -123,6 +132,18 @@ def _try_download(context, pdf_url: str):
     return None
 
 
+def _try_download_any(context, pdf_urls: list[str]):
+    """Probiert die URL-Varianten der Reihe nach.
+    -> bytes bei Erfolg, None wenn nicht autorisiert.
+    -> wirft NotPublishedYet, wenn alle Varianten 404 liefern."""
+    for url in pdf_urls:
+        try:
+            return _try_download(context, url)
+        except NotPublishedYet:
+            continue
+    raise NotPublishedYet(", ".join(pdf_urls))
+
+
 def _do_login(page, username: str, password: str) -> None:
     log.info("Melde an (Login-iframe plenigo/Frisbii, %s) …", LOGIN_URL)
     page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=45000)
@@ -165,14 +186,14 @@ def _do_login(page, username: str, password: str) -> None:
     log.info("Login ok (URL jetzt: %s)", page.url)
 
 
-def fetch_pdf(state_file: Path, username: str, password: str, pdf_url: str, headful: bool) -> bytes:
+def fetch_pdf(state_file: Path, username: str, password: str, pdf_urls: list[str], headful: bool) -> bytes:
     state_file.parent.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=not headful)
         context = _new_context(browser, state_file)
         page = context.new_page()
         try:
-            pdf = _try_download(context, pdf_url)
+            pdf = _try_download_any(context, pdf_urls)
             if pdf is None:
                 log.info("Nicht autorisiert / Paywall – starte Anmeldung.")
                 _do_login(page, username, password)
@@ -182,7 +203,7 @@ def fetch_pdf(state_file: Path, username: str, password: str, pdf_url: str, head
                     page.goto(WARMUP_URL, wait_until="domcontentloaded", timeout=30000)
                 except PWTimeout:
                     pass
-                pdf = _try_download(context, pdf_url)
+                pdf = _try_download_any(context, pdf_urls)
             # Session (ggf. aufgefrischt) sichern
             context.storage_state(path=str(state_file))
             return pdf
@@ -221,6 +242,25 @@ def upload_nextcloud(webdav_base: str, user: str, pw: str, target_dir: str,
 
 
 # --------------------------------------------------------------------------- #
+# Uptime Kuma (Push-Monitor)
+# --------------------------------------------------------------------------- #
+def push_status(push_url: str, status: str, msg: str) -> None:
+    """Meldet das Ergebnis an einen Uptime-Kuma-Push-Monitor. Fehler hier
+    aendern den Exit-Code nicht. Die URL enthaelt ein Token und wird nicht geloggt."""
+    base = push_url.split("?", 1)[0]
+    try:
+        r = requests.get(base, params={"status": status, "msg": msg[:250], "ping": ""}, timeout=15)
+        ok = r.ok and r.headers.get("content-type", "").startswith("application/json") and r.json().get("ok")
+    except (requests.RequestException, ValueError) as e:
+        log.warning("Uptime-Kuma-Push fehlgeschlagen (%s)", type(e).__name__)
+        return
+    if ok:
+        log.info("Uptime-Kuma-Push: %s (%s)", status, msg)
+    else:
+        log.warning("Uptime-Kuma-Push abgelehnt: HTTP %s", r.status_code)
+
+
+# --------------------------------------------------------------------------- #
 # main
 # --------------------------------------------------------------------------- #
 def parse_args(argv):
@@ -230,7 +270,9 @@ def parse_args(argv):
                     help="Wiederholungen, falls PDF noch nicht online (404)")
     ap.add_argument("--retry-wait", type=int, default=int(os.environ.get("WZ_RETRY_WAIT", "600")),
                     help="Wartezeit zwischen den Retries in Sekunden")
-    ap.add_argument("--no-upload", action="store_true", help="nur herunterladen, kein Nextcloud")
+    ap.add_argument("--no-upload", action="store_true",
+                    help="nur herunterladen, kein Nextcloud (meldet auch nicht an Uptime Kuma)")
+    ap.add_argument("--no-push", action="store_true", help="nicht an Uptime Kuma melden")
     ap.add_argument("--force", action="store_true", help="auch laden, wenn lokal schon vorhanden")
     ap.add_argument("--sunday", action="store_true", help="auch sonntags versuchen")
     ap.add_argument("--headful", action="store_true", help="Browser sichtbar (Debug)")
@@ -238,29 +280,18 @@ def parse_args(argv):
     return ap.parse_args(argv)
 
 
-def main(argv=None) -> int:
-    # .env zuerst laden, damit die argparse-Defaults (WZ_RETRIES/WZ_RETRY_WAIT)
-    # die .env-Werte sehen. Echte Umgebungsvariablen haben Vorrang (setdefault),
-    # explizite CLI-Flags gewinnen ueber beides.
-    here = Path(__file__).resolve().parent
-    load_env_file(here / ".env")
-
-    args = parse_args(argv or sys.argv[1:])
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s %(levelname)-7s %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-
+def run(args, here: Path) -> tuple[int, str]:
+    """Eigentlicher Ablauf. -> (Exit-Code, kurzer Grund fuer Uptime Kuma)"""
     target = (
         dt.date.fromisoformat(args.date) if args.date else dt.date.today()
     )
     if target.weekday() == 6 and not args.sunday:  # 6 = Sonntag
         log.info("%s ist ein Sonntag – keine Ausgabe. Nichts zu tun.", target)
-        return 0
+        return 0, "Sonntag – keine Ausgabe"
 
     ymd = target.strftime("%Y%m%d")
-    pdf_url = PDF_URL_TMPL.format(year=target.strftime("%Y"), ymd=ymd)
+    pdf_urls = [PDF_URL_TMPL.format(year=target.strftime("%Y"), ymd=ymd, suffix=sfx)
+                for sfx in PDF_URL_SUFFIXES]
     filename = SAVE_NAME_TMPL.format(ymd=ymd)
 
     username = need("WZ_USERNAME")
@@ -280,22 +311,22 @@ def main(argv=None) -> int:
         attempts = args.retries + 1
         for i in range(1, attempts + 1):
             try:
-                pdf_bytes = fetch_pdf(state_file, username, password, pdf_url, args.headful)
+                pdf_bytes = fetch_pdf(state_file, username, password, pdf_urls, args.headful)
                 break
             except NotPublishedYet:
                 if i == attempts:
-                    log.error("PDF nach %d Versuchen noch nicht online: %s", attempts, pdf_url)
-                    return 4
+                    log.error("PDF nach %d Versuchen noch nicht online: %s", attempts, ", ".join(pdf_urls))
+                    return 4, f"Exit 4: {filename} nach {attempts} Versuchen nicht online"
                 log.info("Ausgabe noch nicht online (Versuch %d/%d) – warte %ds.",
                          i, attempts, args.retry_wait)
                 time.sleep(args.retry_wait)
             except LoginFailed as e:
                 log.error("Login fehlgeschlagen: %s", e)
-                return 3
+                return 3, "Exit 3: Login fehlgeschlagen"
 
         if not pdf_bytes or pdf_bytes[:5] != PDF_MAGIC:
             log.error("Kein gueltiges PDF erhalten (Paywall? Zugang abgelaufen? Flow geaendert?).")
-            return 5
+            return 5, "Exit 5: kein gueltiges PDF erhalten"
 
         log.info("PDF geladen: %d Bytes", len(pdf_bytes))
         if local_path:
@@ -312,7 +343,7 @@ def main(argv=None) -> int:
     # ---- Upload ----
     if args.no_upload:
         log.info("--no-upload gesetzt, fertig.")
-        return 0
+        return 0, f"{filename} geladen (ohne Upload)"
 
     webdav_base = need("NC_WEBDAV_URL")      # z.B. https://cloud.example.de/remote.php/dav/files/sascha
     nc_user = need("NC_USERNAME")
@@ -324,10 +355,39 @@ def main(argv=None) -> int:
         upload_nextcloud(webdav_base, nc_user, nc_pass, nc_dir, filename, pdf_bytes)
     except Exception as e:
         log.error("Nextcloud-Upload fehlgeschlagen: %s", e)
-        return 6
+        return 6, f"Exit 6: Nextcloud-Upload fehlgeschlagen ({type(e).__name__})"
 
     log.info("Fertig: %s", filename)
-    return 0
+    return 0, filename
+
+
+def main(argv=None) -> int:
+    # .env zuerst laden, damit die argparse-Defaults (WZ_RETRIES/WZ_RETRY_WAIT)
+    # die .env-Werte sehen. Echte Umgebungsvariablen haben Vorrang (setdefault),
+    # explizite CLI-Flags gewinnen ueber beides.
+    here = Path(__file__).resolve().parent
+    load_env_file(here / ".env")
+
+    args = parse_args(argv or sys.argv[1:])
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)-7s %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+
+    try:
+        code, msg = run(args, here)
+    except SystemExit as e:  # need() bei fehlender Pflicht-Konfiguration
+        code = e.code if isinstance(e.code, int) else 2
+        msg = f"Exit {code}: Konfigurationsfehler"
+    except Exception as e:
+        log.exception("Unerwarteter Fehler")
+        code, msg = 1, f"Exit 1: unerwarteter Fehler ({type(e).__name__})"
+
+    push_url = os.environ.get("WZ_PUSH_URL", "").strip()
+    if push_url and not args.no_push and not args.no_upload:
+        push_status(push_url, "up" if code == 0 else "down", msg)
+    return code
 
 
 if __name__ == "__main__":

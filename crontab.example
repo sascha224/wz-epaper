@@ -1,9 +1,12 @@
 # Walsroder Zeitung E-Paper -> Nextcloud
 # "crontab -e" als der Nutzer, unter dem das Script laufen soll.
-# Mo-Sa 06:00. Das Script wiederholt selbst (WZ_RETRIES), falls die Ausgabe noch nicht online ist.
+# Taeglich 06:00. Sonntags gibt es keine Ausgabe; das Script beendet sich dann sofort und
+# meldet nur an Uptime Kuma (WZ_PUSH_URL), damit der Push-Monitor keine 48-h-Luecke sieht.
+# Ohne Push-Monitor reicht "0 6 * * 1-6".
+# Das Script wiederholt selbst (WZ_RETRIES), falls die Ausgabe noch nicht online ist.
 # Ausgabe landet im Log; bei Fehler-Exit schickt cron eine Mail (MAILTO setzen).
 # Log-Pfad ggf. anpassen - der ausfuehrende Nutzer muss dort schreiben duerfen.
 
 MAILTO=dein-name@example.de
 
-0 6 * * 1-6  cd /opt/wz-epaper && /opt/wz-epaper/.venv/bin/python download_wz.py >> /opt/wz-epaper/wz-epaper.log 2>&1
+0 6 * * *    cd /opt/wz-epaper && /opt/wz-epaper/.venv/bin/python download_wz.py >> /opt/wz-epaper/wz-epaper.log 2>&1

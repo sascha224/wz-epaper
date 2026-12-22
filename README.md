@@ -26,8 +26,10 @@ Die "Gesamtausgabe" liegt unter:
 https://www.wz-net.de/sites/default/files/content/epaper/<JJJJ>/<JJJJMMTT>_wz.pdf
 ```
 
-Die Datei wird unter ihrem Originalnamen `<JJJJMMTT>_wz.pdf` abgelegt (lokal wie
-in der Nextcloud; anpassbar über `SAVE_NAME_TMPL` in `download_wz.py`).
+Gelegentlich heisst die Datei `<JJJJMMTT>_wz_0.pdf`; liefert der Originalname
+HTTP 404, versucht das Script diese Variante. Abgelegt wird immer unter
+`<JJJJMMTT>_wz.pdf` (lokal wie in der Nextcloud; anpassbar über
+`SAVE_NAME_TMPL` in `download_wz.py`).
 Sonntags gibt es keine Ausgabe (HTTP 404) – das Script überspringt den Tag.
 
 ## Installation (Ubuntu-Server)
@@ -103,8 +105,9 @@ Mit Upload: denselben Befehl ohne `--no-upload`.
 > `git` muss als User `wz` laufen (`sudo -u wz`), weil das Verzeichnis `wz`
 > gehört. Als anderer User meldet git „Not a git repository".
 >
-> Der Cronjob (`crontab -u wz -l`) muss nach einem Update nicht angepasst
-> werden.
+> Der Cronjob (`crontab -u wz -l`) muss nach einem Update normalerweise nicht
+> angepasst werden. Ausnahme: Wer den Uptime-Kuma-Push-Monitor neu nutzt,
+> stellt ihn auf täglich um (`* * *` statt `* * 1-6`, siehe `crontab.example`).
 
 ## Konfiguration
 
@@ -122,6 +125,8 @@ Pflichtfelder: `WZ_USERNAME`, `WZ_PASSWORD`, `NC_WEBDAV_URL`, `NC_USERNAME`, `NC
 - **`NC_TARGET_DIR`**: Zielordner in der Nextcloud, Default `WZ`. Platzhalter
   `{year}` und `{month}` möglich, z. B. `WZ/{year}` – Ordner werden
   automatisch angelegt.
+- **`WZ_PUSH_URL`** (optional): Push-URL eines Uptime-Kuma-Monitors, siehe
+  [Überwachung (Uptime Kuma)](#überwachung-uptime-kuma).
 
 ## Test
 
@@ -136,6 +141,9 @@ sudo -u wz .venv/bin/python download_wz.py --date 2026-09-08 --no-upload -v
 sudo -u wz .venv/bin/python download_wz.py -v
 ```
 
+Mit `--no-upload` (oder `--no-push`) meldet das Script nichts an Uptime Kuma,
+damit manuelle Tests den Monitor nicht beeinflussen.
+
 Beim ersten Lauf wird `state.json` angelegt. Danach sollten Folgeläufe ohne
 erneuten Login durchlaufen. (`--headful` nur mit grafischer Umgebung, siehe
 unten.)
@@ -147,7 +155,8 @@ sudo crontab -u wz -e
 # Inhalt aus crontab.example übernehmen
 ```
 
-`crontab.example` startet Mo–Sa um 06:00, hängt die Ausgabe an
+`crontab.example` startet täglich um 06:00 (sonntags beendet sich das Script
+sofort, siehe [Überwachung](#überwachung-uptime-kuma)), hängt die Ausgabe an
 `/opt/wz-epaper/wz-epaper.log` an (Pfad anpassbar) und schickt bei Fehler-Exit
 eine Mail (`MAILTO` setzen; braucht einen MTA wie `postfix` oder `msmtp`). Das
 Script wiederholt selbst (`WZ_RETRIES`), falls die Ausgabe morgens noch nicht
@@ -171,9 +180,34 @@ die Job-Zeile:
 CRON_TZ=Europe/Berlin
 ```
 
+## Überwachung (Uptime Kuma)
+
+Optional meldet das Script jedes Ergebnis an einen **Push-Monitor** in Uptime
+Kuma (`WZ_PUSH_URL` in `.env`):
+
+- Erfolg → `status=up`, Nachricht = Dateiname
+- Sonntag → `status=up` („Sonntag – keine Ausgabe")
+- Exit 1–6 → `status=down`, Nachricht mit Exit-Code und Grund
+
+Empfohlene Monitor-Einstellungen: Typ *Push*, Heartbeat-Intervall **93600 s
+(26 h)**, Wiederholungen **0**, Upside Down Mode **aus**. 26 h, weil der
+Erfolg je nach Retries zwischen ca. 06:01 und 07:10 kommt. Dafür muss cron
+**täglich** laufen (auch sonntags), sonst entsteht zwischen Samstag und Montag
+eine 48-h-Lücke.
+
+Die Push-URL muss vom Server aus erreichbar sein. Prüfen:
+
+```bash
+curl -s "<Push-URL ohne ?...>?status=up&msg=Test&ping="   # erwartet: {"ok":true}
+```
+
+Ein Fehler beim Melden ändert den Exit-Code nicht; die URL (enthält ein Token)
+wird nicht geloggt.
+
 ## Verhalten / Details
 
 - **Sonntag** wird übersprungen (keine Ausgabe). Mit `--sunday` erzwingbar.
+- Liefert `<JJJJMMTT>_wz.pdf` HTTP 404, wird `<JJJJMMTT>_wz_0.pdf` versucht.
 - Ist die PDF morgens noch nicht online (HTTP 404), wartet das Script
   `WZ_RETRY_WAIT` Sekunden und versucht es bis zu `WZ_RETRIES`-mal erneut.
 - Heruntergeladene Bytes werden auf die PDF-Signatur `%PDF-` geprüft; kommt
